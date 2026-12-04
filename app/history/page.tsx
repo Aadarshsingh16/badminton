@@ -19,7 +19,7 @@ import { AvatarSVG } from "@/components/avatars/AvatarSVG";
 import { AvatarType } from "@/lib/types";
 import { PinModal } from "@/components/PinModal";
 import { apiSync } from "@/lib/apiSync";
-import { firestoreSync } from "@/lib/firestoreSync";
+import { firestoreSync, mergeTournamentsWithCloud } from "@/lib/firestoreSync";
 import { isFirebaseConfigured } from "@/lib/firebase";
 import { isViewerMode, getViewerSlug, clearViewerMode } from "@/lib/viewerMode";
 import { formatDateDDMMYY } from "@/lib/dateUtils";
@@ -308,14 +308,13 @@ export default function HistoryPage() {
     try {
       const fbData = await firestoreSync.loadAllFromFirestore();
       if (fbData) {
-        const currentPast = useStore.getState().pastTournaments || [];
-        const existingIds = new Set(currentPast.map((t) => t.id));
-        const toAdd = fbData.tournaments.filter((t) => !existingIds.has(t.id));
-        if (toAdd.length > 0 || currentPast.length === 0) {
-          useStore.setState({
-            pastTournaments: [...currentPast, ...toAdd],
-          });
-        }
+        const state = useStore.getState();
+        const currentPast = state.pastTournaments || [];
+        const viewerNow = state.appRole === "viewer" || (isViewerMode() && !state.currentTournament);
+        const mergedPast = mergeTournamentsWithCloud(currentPast, fbData.tournaments, viewerNow);
+        useStore.setState({
+          pastTournaments: mergedPast,
+        });
         if (fbData.completedDays && fbData.completedDays.length > 0) {
           useStore.setState({
             completedDays: fbData.completedDays,
@@ -359,14 +358,11 @@ export default function HistoryPage() {
 
   // Local fallback synthesis if backend returned no records or offline
   const localHistoryFallback = useMemo<HistoryData>(() => {
-    let allTourneys = [...pastTournaments];
-    if (allTourneys.length === 0) {
-      const rec = recoverTournamentsFromSyncQueue();
-      if (rec.length > 0) allTourneys = rec;
-    }
-    if (currentTournament) {
-      allTourneys.push(currentTournament);
-    }
+    const deletedIds = getDeletedTournamentIds();
+    const rawList = pastTournaments.length > 0 ? pastTournaments : recoverTournamentsFromSyncQueue();
+    let allTourneys = mergeTournamentsWithCloud(rawList, currentTournament ? [currentTournament] : []).filter(
+      (t) => !deletedIds.has(t.id)
+    );
 
     if (historyFormatFilter === "double-elimination") {
       allTourneys = allTourneys.filter((t) => isDoubleEliminationTournament(t));
@@ -662,12 +658,11 @@ export default function HistoryPage() {
   }, [currentTournament, pastTournaments, completedDays, dayTable, players, playerFilter, patternFilter, historyFormatFilter, rangeFilter]);
 
   const localLeaderboardFallback = useMemo<LeaderboardEntry[]>(() => {
-    let allTourneys = [...pastTournaments];
-    if (allTourneys.length === 0) {
-      const rec = recoverTournamentsFromSyncQueue();
-      if (rec.length > 0) allTourneys = rec;
-    }
-    if (currentTournament) allTourneys.push(currentTournament);
+    const deletedIds = getDeletedTournamentIds();
+    const rawList = pastTournaments.length > 0 ? pastTournaments : recoverTournamentsFromSyncQueue();
+    let allTourneys = mergeTournamentsWithCloud(rawList, currentTournament ? [currentTournament] : []).filter(
+      (t) => !deletedIds.has(t.id)
+    );
 
     if (historyFormatFilter === "double-elimination") {
       allTourneys = allTourneys.filter((t) => isDoubleEliminationTournament(t));
@@ -1022,9 +1017,10 @@ export default function HistoryPage() {
     const source = localHistoryFallback;
     if (!source || !source.days) return source;
 
-    let allTourneys = [...pastTournaments];
-    if (allTourneys.length === 0) allTourneys = recoverTournamentsFromSyncQueue();
-    if (currentTournament) allTourneys.push(currentTournament);
+    const rawList = pastTournaments.length > 0 ? pastTournaments : recoverTournamentsFromSyncQueue();
+    const allTourneys = mergeTournamentsWithCloud(rawList, currentTournament ? [currentTournament] : []).filter(
+      (t) => !deletedIds.has(t.id)
+    );
 
     const filteredDays = source.days
       .map((day) => {
@@ -2026,9 +2022,11 @@ export default function HistoryPage() {
   const getDayTally = (dayGroup: DayGroup) => {
     let rawTotals: Record<string, number> = {};
 
-    let allTourneys = [...pastTournaments];
-    if (allTourneys.length === 0) allTourneys = recoverTournamentsFromSyncQueue();
-    if (currentTournament) allTourneys.push(currentTournament);
+    const deletedIds = getDeletedTournamentIds();
+    const rawList = pastTournaments.length > 0 ? pastTournaments : recoverTournamentsFromSyncQueue();
+    const allTourneys = mergeTournamentsWithCloud(rawList, currentTournament ? [currentTournament] : []).filter(
+      (t) => !deletedIds.has(t.id)
+    );
 
     if (historyFormatFilter !== "all") {
       // In format-specific view, calculate points ONLY from dayGroup.tournaments (which are already filtered to that format)

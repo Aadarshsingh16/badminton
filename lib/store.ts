@@ -965,8 +965,9 @@ export const useStore = create<AppState>()(
           pointsAwarded: ptsAwarded,
         };
 
+        const updatedTournament = { ...currentTournament, final: updatedFinal };
         set({
-          currentTournament: { ...currentTournament, final: updatedFinal },
+          currentTournament: updatedTournament,
           phase: "tournament-summary",
         });
 
@@ -977,6 +978,7 @@ export const useStore = create<AppState>()(
             playerA: idA,
             playerB: idB,
           });
+          apiSync.syncTournamentDirectly(updatedTournament, get().players);
         }
       },
 
@@ -1001,7 +1003,10 @@ export const useStore = create<AppState>()(
           dayPointsAwarded: dayPoints,
         };
 
-        const updatedPast = [...pastTournaments, closedTournament];
+        const updatedPast = [
+          ...pastTournaments.filter((t) => t.id !== closedTournament.id),
+          closedTournament,
+        ];
         const currentDate = dayTable.date || today();
 
         // Always recompute clean cumulative day totals from all tournaments completed today
@@ -1034,6 +1039,8 @@ export const useStore = create<AppState>()(
           pastTournaments: updatedPast,
           selectedPlayerIds: closedTournament.playerIds,
         });
+
+        apiSync.syncFullDaySession(currentDate, newTotals, todaysTournaments, get().players);
       },
 
       deleteTournament: (id: string, skipSync?: boolean) => {

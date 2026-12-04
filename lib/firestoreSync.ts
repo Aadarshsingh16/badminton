@@ -45,7 +45,7 @@ class FirestoreSyncService {
 
     try {
       const tourneyRef = doc(db, "tournaments", tournament.id);
-      const payload: any = {
+      const payload: any = cleanForFirestore({
         id: tournament.id,
         shareSlug: tournament.shareSlug || tournament.id,
         date: tournament.date || (tournament.createdAt ? new Date(tournament.createdAt).toISOString().split("T")[0] : null),
@@ -55,9 +55,10 @@ class FirestoreSyncService {
         config: tournament.config || {},
         closed: !!tournament.closed,
         status: tournament.closed ? "completed" : "active",
+        dayPointsAwarded: tournament.dayPointsAwarded || null,
         createdAt: tournament.createdAt || Date.now(),
         updatedAt: Date.now(),
-      };
+      });
 
       await setDoc(tourneyRef, payload, { merge: true });
 
@@ -65,7 +66,7 @@ class FirestoreSyncService {
       if (Array.isArray(players) && players.length > 0) {
         for (const p of players) {
           const pRef = doc(db, "players", p.id);
-          await setDoc(pRef, p, { merge: true });
+          await setDoc(pRef, cleanForFirestore(p), { merge: true });
         }
       }
 
@@ -340,16 +341,27 @@ class FirestoreSyncService {
     const allTourneys = apiSync.recoverAllTournamentsFromStorage();
 
     let completedDays: any[] = [];
+    const daysMap: Record<string, any> = {};
     try {
       const rawDays = localStorage.getItem("badminton_completed_days_v1");
-      if (rawDays) completedDays = JSON.parse(rawDays);
+      if (rawDays) {
+        const parsed = JSON.parse(rawDays);
+        if (Array.isArray(parsed)) {
+          for (const d of parsed) if (d?.date) daysMap[d.date] = d;
+        }
+      }
     } catch {}
 
     let appState: any = null;
     try {
       const rawStore = localStorage.getItem("badminton-app-state-v2");
       if (rawStore) appState = JSON.parse(rawStore);
+      const storeDays = appState?.state?.completedDays;
+      if (Array.isArray(storeDays)) {
+        for (const d of storeDays) if (d?.date) daysMap[d.date] = d;
+      }
     } catch {}
+    completedDays = Object.values(daysMap);
 
     return {
       timestamp: new Date().toISOString(),
@@ -361,7 +373,8 @@ class FirestoreSyncService {
   }
 
   /**
-   * Uploads all local tournaments and completed days into Firestore in one batch
+   * Uploads all local tournaments and missing days into Firestore in one batch.
+   * Existing manual edits to days/{date}.totals in Firestore are preserved.
    */
   public async uploadAllLocalDataToFirestore(): Promise<{ success: boolean; count: number; error?: string }> {
     if (!isFirebaseConfigured() || !db) {
@@ -372,40 +385,82 @@ class FirestoreSyncService {
       const exportData = this.exportAllLocalData();
       let count = 0;
 
-      // 1. Upload tournaments
+      // 1. Upload tournaments (cleaned for Firestore so undefined nested fields never throw)
       for (const t of exportData.tournaments) {
         if (t && t.id) {
           const tRef = doc(db, "tournaments", t.id);
-          await setDoc(tRef, {
+          const payload = cleanForFirestore({
             ...t,
+            status: t.closed ? "completed" : t.status || "active",
             updatedAt: Date.now(),
-          }, { merge: true });
+          });
+          await setDoc(tRef, payload, { merge: true });
           count++;
         }
       }
 
-      // 2. Upload completed days
+      // 2. Upload completed days without clobbering manual edits already in Firestore
       for (const cd of exportData.completedDays) {
         if (cd && cd.date) {
           const dRef = doc(db, "days", cd.date);
-          await setDoc(dRef, {
-            ...cd,
-            closed: true,
-            updatedAt: Date.now(),
-          }, { merge: true });
+          const existingSnap = await getDoc(dRef);
+          const existingData = existingSnap.exists() ? existingSnap.data() : null;
+          if (existingData?.totals && Object.keys(existingData.totals).length > 0) {
+            const mergedIds = Array.from(
+              new Set([...(existingData.tournamentIds || []), ...(cd.tournamentIds || [])])
+            );
+            await setDoc(
+              dRef,
+              cleanForFirestore({
+                tournamentIds: mergedIds,
+                updatedAt: Date.now(),
+              }),
+              { merge: true }
+            );
+          } else {
+            await setDoc(
+              dRef,
+              cleanForFirestore({
+                ...cd,
+                closed: true,
+                updatedAt: Date.now(),
+              }),
+              { merge: true }
+            );
+          }
         }
       }
 
-      // 3. Upload current day table if present
+      // 3. Upload current day table if present and not already populated in Firestore
       if (exportData.dayTable && exportData.dayTable.date) {
         const dRef = doc(db, "days", exportData.dayTable.date);
-        await setDoc(dRef, {
-          date: exportData.dayTable.date,
-          totals: exportData.dayTable.totals || {},
-          tournamentIds: exportData.dayTable.tournaments || [],
-          closed: false,
-          updatedAt: Date.now(),
-        }, { merge: true });
+        const existingSnap = await getDoc(dRef);
+        const existingData = existingSnap.exists() ? existingSnap.data() : null;
+        if (existingData?.totals && Object.keys(existingData.totals).length > 0) {
+          const mergedIds = Array.from(
+            new Set([...(existingData.tournamentIds || []), ...(exportData.dayTable.tournaments || [])])
+          );
+          await setDoc(
+            dRef,
+            cleanForFirestore({
+              tournamentIds: mergedIds,
+              updatedAt: Date.now(),
+            }),
+            { merge: true }
+          );
+        } else {
+          await setDoc(
+            dRef,
+            cleanForFirestore({
+              date: exportData.dayTable.date,
+              totals: exportData.dayTable.totals || {},
+              tournamentIds: exportData.dayTable.tournaments || [],
+              closed: false,
+              updatedAt: Date.now(),
+            }),
+            { merge: true }
+          );
+        }
       }
 
       return { success: true, count };
@@ -465,7 +520,7 @@ class FirestoreSyncService {
           for (const t of data.tournaments) {
             if (t?.id) {
               const tRef = doc(db, "tournaments", t.id);
-              await setDoc(tRef, { ...t, updatedAt: Date.now() }, { merge: true });
+              await setDoc(tRef, cleanForFirestore({ ...t, updatedAt: Date.now() }), { merge: true });
               tourneyCount++;
             }
           }
@@ -475,7 +530,7 @@ class FirestoreSyncService {
           for (const cd of data.completedDays) {
             if (cd?.date) {
               const dRef = doc(db, "days", cd.date);
-              await setDoc(dRef, { ...cd, closed: true, updatedAt: Date.now() }, { merge: true });
+              await setDoc(dRef, cleanForFirestore({ ...cd, closed: true, updatedAt: Date.now() }), { merge: true });
               dayCount++;
             }
           }
@@ -483,13 +538,13 @@ class FirestoreSyncService {
 
         if (data.dayTable?.date) {
           const dRef = doc(db, "days", data.dayTable.date);
-          await setDoc(dRef, {
+          await setDoc(dRef, cleanForFirestore({
             date: data.dayTable.date,
             totals: data.dayTable.totals || {},
             tournamentIds: data.dayTable.tournaments || [],
             closed: false,
             updatedAt: Date.now(),
-          }, { merge: true });
+          }), { merge: true });
           dayCount++;
         }
       } catch (err: any) {
@@ -499,6 +554,38 @@ class FirestoreSyncService {
 
     return { success: true, tourneyCount, dayCount };
   }
+}
+
+export function mergeTournamentsWithCloud(
+  localList: Tournament[],
+  cloudList: Tournament[],
+  preferCloud: boolean = false
+): Tournament[] {
+  const map = new Map<string, Tournament>();
+  const scoreCompleteness = (t: any): number => {
+    const playedCount = Array.isArray(t.matches) ? t.matches.filter((m: any) => m?.played).length : 0;
+    const finalBonus = t.final?.played ? 100 : 0;
+    const closedBonus = t.closed || t.status === "completed" ? 200 : 0;
+    return closedBonus + finalBonus + playedCount;
+  };
+
+  for (const t of localList || []) {
+    if (t?.id) map.set(t.id, t);
+  }
+  for (const ct of cloudList || []) {
+    if (!ct?.id) continue;
+    const existing = map.get(ct.id);
+    if (!existing) {
+      map.set(ct.id, ct);
+    } else {
+      const cScore = scoreCompleteness(ct);
+      const lScore = scoreCompleteness(existing);
+      if (preferCloud ? cScore >= lScore : cScore > lScore) {
+        map.set(ct.id, { ...existing, ...ct });
+      }
+    }
+  }
+  return Array.from(map.values());
 }
 
 export const firestoreSync = new FirestoreSyncService();

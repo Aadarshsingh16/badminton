@@ -16,7 +16,7 @@ import { computeDayPoints } from "@/lib/ranking";
 import { AvatarSVG } from "@/components/avatars/AvatarSVG";
 import { AvatarType } from "@/lib/types";
 import { isViewerMode, getViewerSlug, clearViewerMode } from "@/lib/viewerMode";
-import { firestoreSync } from "@/lib/firestoreSync";
+import { firestoreSync, mergeTournamentsWithCloud } from "@/lib/firestoreSync";
 import { isFirebaseConfigured } from "@/lib/firebase";
 import { formatDateDDMMYY } from "@/lib/dateUtils";
 
@@ -288,14 +288,12 @@ export default function ProfilesPage() {
         if (isFirebaseConfigured()) {
           const fbData = await firestoreSync.loadAllFromFirestore();
           if (fbData) {
-            const currentPast = useStore.getState().pastTournaments || [];
-            const existingIds = new Set(currentPast.map((t) => t.id));
-            const toAdd = fbData.tournaments.filter((t) => !existingIds.has(t.id));
-            if (toAdd.length > 0 || currentPast.length === 0) {
-              useStore.setState({
-                pastTournaments: [...currentPast, ...toAdd],
-              });
-            }
+            const state = useStore.getState();
+            const currentPast = state.pastTournaments || [];
+            const mergedPast = mergeTournamentsWithCloud(currentPast, fbData.tournaments, viewer);
+            useStore.setState({
+              pastTournaments: mergedPast,
+            });
             if (fbData.completedDays && fbData.completedDays.length > 0) {
               useStore.setState({
                 completedDays: fbData.completedDays,
