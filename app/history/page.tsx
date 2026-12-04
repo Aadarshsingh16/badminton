@@ -659,7 +659,7 @@ export default function HistoryPage() {
       days,
       miniLeaderboard,
     };
-  }, [currentTournament, pastTournaments, dayTable, players, playerFilter, patternFilter, historyFormatFilter, rangeFilter]);
+  }, [currentTournament, pastTournaments, completedDays, dayTable, players, playerFilter, patternFilter, historyFormatFilter, rangeFilter]);
 
   const localLeaderboardFallback = useMemo<LeaderboardEntry[]>(() => {
     let allTourneys = [...pastTournaments];
@@ -908,7 +908,7 @@ export default function HistoryPage() {
     }).filter((p) => p.leagueMatchesPlayed > 0 || p.dayPointsTotal > 0 || p.finalsPlayed > 0);
 
     return entries;
-  }, [pastTournaments, currentTournament, dayTable, players, historyFormatFilter, rangeFilter]);
+  }, [pastTournaments, currentTournament, completedDays, dayTable, players, historyFormatFilter, rangeFilter]);
 
   // Local synthesis for Day Honors (Champion & Wooden Spoon) directly from Firestore completedDays
   const localDayHonorsFallback = useMemo<DayHonors>(() => {
