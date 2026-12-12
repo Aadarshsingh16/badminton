@@ -3219,7 +3219,7 @@ export default function HistoryPage() {
                             </div>
 
                             {/* Extra Stage Breakdown Badges for Double Elimination */}
-                            {(historyFormatFilter === "double-elimination" || (entry.ufPlayed || 0) > 0 || (entry.lfPlayed || 0) > 0 || (entry.usfPlayed || 0) > 0 || (entry.lrPlayed || 0) > 0) && (
+                            {historyFormatFilter === "double-elimination" && (
                               <div className="flex items-center gap-1.5 flex-wrap mt-1">
                                 {(entry.finalsWon > 0 || entry.finalsPlayed > 0) && (
                                   <span className="text-[9px] px-1.5 py-0.5 rounded-md bg-[#F5BA38]/15 border border-[#F5BA38]/30 text-[#F5BA38] font-black" title="Grand Final (Championship)">
@@ -3257,7 +3257,7 @@ export default function HistoryPage() {
                         </div>
 
                         {/* Metric Highlights */}
-                        <div className="text-right flex flex-col justify-center">
+                        <div className="text-right flex flex-col justify-center shrink-0 whitespace-nowrap">
                           <div className="text-sm font-black text-[#F3F4EE] leading-tight">
                             {leaderboardCategory === "day" && `${entry.dayPointsTotal} pts`}
                             {leaderboardCategory === "league" && (
