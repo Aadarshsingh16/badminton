@@ -23,6 +23,18 @@ import { firestoreSync, mergeTournamentsWithCloud } from "@/lib/firestoreSync";
 import { isFirebaseConfigured } from "@/lib/firebase";
 import { isViewerMode, getViewerSlug, clearViewerMode } from "@/lib/viewerMode";
 import { formatDateDDMMYY } from "@/lib/dateUtils";
+import { LineChart, type LineChartDatum, type LineChartSeries } from "@/components/arc/line-chart/line-chart";
+
+const PLAYER_CHART_COLORS: Record<string, string> = {
+  akshat: "#F5BA38",
+  gautam: "#FF5E48",
+  adarsh: "#6C79E0",
+  harsh: "#9EC9A8",
+  sajal: "#C084FC",
+  udbhaw: "#38BDF8",
+  anirudh: "#FB923C",
+};
+const FALLBACK_CHART_COLORS = ["#F5BA38", "#FF5E48", "#6C79E0", "#9EC9A8", "#C084FC", "#38BDF8", "#FB923C"];
 
 const KNOWN_TOURNEY_ORDER = [
   "1ay64ld7mv2ai45f", // Oct 10 T1
@@ -190,6 +202,7 @@ export default function HistoryPage() {
   const [dayToDelete, setDayToDelete] = useState<string | null>(null);
   
   const [leaderboardCategory, setLeaderboardCategory] = useState<"day" | "league" | "finals" | "analytics">("day");
+  const [trendMode, setTrendMode] = useState<"points" | "average">("points");
   const [showPinModal, setShowPinModal] = useState(false);
   const [pinAction, setPinAction] = useState<"tournament" | "day">("tournament");
   const [targetIdForPin, setTargetIdForPin] = useState<string | null>(null);
@@ -2004,6 +2017,185 @@ export default function HistoryPage() {
     };
   }, [displayedHistory, displayedLeaderboard, players, completedDays, dayTable, displayedDayHonors]);
 
+  // Multi-player session trend chart (Points vs Normalized Average % of max possible points)
+  const performanceTrendChart = useMemo<{
+    series: LineChartSeries[];
+    pointsData: LineChartDatum[];
+    averageData: LineChartDatum[];
+    dateCount: number;
+  }>(() => {
+    const deletedIds = getDeletedTournamentIds();
+    const rawList = pastTournaments.length > 0 ? pastTournaments : recoverTournamentsFromSyncQueue();
+    let allTourneys = mergeTournamentsWithCloud(rawList, currentTournament ? [currentTournament] : []).filter(
+      (t) =>
+        !deletedIds.has(t.id) &&
+        !t.isPractice &&
+        ((t.matches || []).some((m) => m.played) || !!t.final?.played)
+    );
+
+    if (historyFormatFilter === "double-elimination") {
+      allTourneys = allTourneys.filter((t) => isDoubleEliminationTournament(t));
+    } else if (historyFormatFilter === "round-robin") {
+      allTourneys = allTourneys.filter((t) => !isDoubleEliminationTournament(t));
+    }
+
+    const inRange = (dateStr: string) => {
+      if (rangeFilter === "all") return true;
+      const now = new Date();
+      if (rangeFilter === "day") {
+        const todayStr = now.toISOString().split("T")[0];
+        return dateStr === todayStr || dateStr === dayTable.date;
+      }
+      const d = new Date(dateStr);
+      const diffDays = (now.getTime() - d.getTime()) / (1000 * 3600 * 24);
+      if (rangeFilter === "week") return diffDays <= 7;
+      if (rangeFilter === "month") return diffDays <= 30;
+      return true;
+    };
+
+    // Group played tournaments by session date
+    const tourneysByDate = new Map<string, typeof allTourneys>();
+    allTourneys.forEach((t) => {
+      const tDate = t.date || (t.createdAt ? new Date(t.createdAt).toISOString().split("T")[0] : null);
+      if (!tDate || !inRange(tDate)) return;
+      const list = tourneysByDate.get(tDate) || [];
+      list.push(t);
+      tourneysByDate.set(tDate, list);
+    });
+
+    // Map completedDays by date
+    const cdByDate = new Map<string, (typeof completedDays)[number]>();
+    (completedDays || []).forEach((cd) => {
+      if (cd?.date && inRange(cd.date)) {
+        cdByDate.set(cd.date, cd);
+      }
+    });
+
+    // Collect chronological dates:
+    // - In "all" format mode, include completedDays dates + tournament dates
+    // - In format-filtered modes, include only dates that had tournaments of that format
+    const dateSet = new Set<string>(tourneysByDate.keys());
+    if (historyFormatFilter === "all") {
+      cdByDate.forEach((_, d) => dateSet.add(d));
+    }
+    const sortedDates = Array.from(dateSet).sort((a, b) => a.localeCompare(b));
+
+    // Use squad players (ordered consistently by career leaderboard rank when available)
+    const basePlayers = players && players.length > 0 ? players : FIXED_PLAYERS;
+    const rankOrder = new Map<string, number>();
+    displayedLeaderboard.forEach((entry, idx) => rankOrder.set(normalizePlayerId(entry.playerId), idx));
+    const orderedPlayers = [...basePlayers].sort((a, b) => {
+      const ra = rankOrder.get(a.id) ?? 99;
+      const rb = rankOrder.get(b.id) ?? 99;
+      return ra - rb;
+    });
+
+    const series: LineChartSeries[] = orderedPlayers.map((p, idx) => ({
+      key: p.id,
+      label: p.name,
+      color: PLAYER_CHART_COLORS[p.id] || FALLBACK_CHART_COLORS[idx % FALLBACK_CHART_COLORS.length],
+      area: false,
+    }));
+
+    const getSumWithAliases = (map: Record<string, number> | undefined, pid: string): number | undefined => {
+      if (!map) return undefined;
+      let found = false;
+      let total = 0;
+      if (map[pid] !== undefined) {
+        total += Number(map[pid]) || 0;
+        found = true;
+      }
+      if (pid === "sajal") {
+        for (const alias of SAJAL_ALIASES) {
+          if (map[alias] !== undefined) {
+            total += Number(map[alias]) || 0;
+            found = true;
+          }
+        }
+      }
+      return found ? total : undefined;
+    };
+
+    const pointsData: LineChartDatum[] = [];
+    const averageData: LineChartDatum[] = [];
+
+    sortedDates.forEach((date) => {
+      const dateTourneys = tourneysByDate.get(date) || [];
+      const cd = cdByDate.get(date);
+      const formatted = formatDateDDMMYY(date);
+      const pointValues: Record<string, number | null> = {};
+      const avgValues: Record<string, number | null> = {};
+
+      // Precompute tournament dayPoints maps once per tournament
+      const tourneyPtsMaps = dateTourneys.map((t) => ({
+        t,
+        ptsMap:
+          t.dayPointsAwarded && Object.keys(t.dayPointsAwarded).length > 0
+            ? t.dayPointsAwarded
+            : computeDayPoints(t),
+      }));
+
+      orderedPlayers.forEach((p) => {
+        // Compute max possible points & tournament points only from tournaments this player entered
+        let maxPossible = 0;
+        let tourneyPtsSum = 0;
+        let playedAny = false;
+
+        tourneyPtsMaps.forEach(({ t, ptsMap }) => {
+          const participated =
+            (t.playerIds || []).some((id) => id === p.id || (p.id === "sajal" && isSajalId(id))) ||
+            (t.matches || []).some(
+              (m) =>
+                m.played &&
+                (m.playerA === p.id ||
+                  m.playerB === p.id ||
+                  (p.id === "sajal" && (isSajalId(m.playerA) || isSajalId(m.playerB))))
+            );
+          if (!participated) return;
+          const nPlayers = Math.max(t.playerIds?.length || 0, 1);
+          maxPossible += nPlayers;
+          playedAny = true;
+          const pVal = getSumWithAliases(ptsMap, p.id);
+          if (pVal !== undefined) tourneyPtsSum += pVal;
+        });
+
+        const cdVal = historyFormatFilter === "all" ? getSumWithAliases(cd?.totals, p.id) : undefined;
+
+        // Points mode: missed days = 0 (continuous line)
+        const ptsForDay = cdVal !== undefined ? cdVal : tourneyPtsSum;
+        pointValues[p.id] = Math.round(ptsForDay * 10) / 10;
+
+        // Average mode: % of max possible points across tournaments actually played; missed days = null (gap)
+        if (!playedAny || maxPossible <= 0) {
+          avgValues[p.id] = null;
+        } else {
+          const basisPts = cdVal !== undefined ? cdVal : tourneyPtsSum;
+          avgValues[p.id] = Math.round((basisPts / maxPossible) * 1000) / 10;
+        }
+      });
+
+      pointsData.push({
+        key: date,
+        label: formatted,
+        axisLabel: formatted,
+        values: pointValues,
+      });
+      averageData.push({
+        key: date,
+        label: formatted,
+        axisLabel: formatted,
+        values: avgValues,
+      });
+    });
+
+    return {
+      series,
+      pointsData,
+      averageData,
+      dateCount: sortedDates.length,
+    };
+  }, [pastTournaments, currentTournament, completedDays, dayTable.date, players, displayedLeaderboard, historyFormatFilter, rangeFilter]);
+
   const isDayEnded = (dayGroup: DayGroup): boolean => {
     // If any tournament in this day is currently active/live, day has not ended
     const hasLiveTourney = dayGroup.tournaments.some(
@@ -3352,6 +3544,98 @@ export default function HistoryPage() {
                   </div>
                 </div>
               </div>
+
+              {/* Multi-Player Performance Comparison Line Chart */}
+              {performanceTrendChart.dateCount >= 2 && performanceTrendChart.series.length > 0 && (
+                <div className="bg-[#1E2128] border border-white/10 rounded-[28px] p-5 shadow-xs space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-base">📈</span>
+                        <h3 className="text-xs font-black uppercase tracking-wider text-[#F3F4EE]">
+                          Player Performance Trends
+                        </h3>
+                      </div>
+                      <p className="text-[10px] text-white/40 font-medium mt-0.5">
+                        {trendMode === "points"
+                          ? "Daily points earned per session — tap names to compare"
+                          : "Normalized % of max possible points across tournaments played"}
+                      </p>
+                    </div>
+                    <span className="text-[10px] font-mono font-bold text-white/60 px-2.5 py-1 rounded-full bg-white/5 border border-white/10">
+                      {performanceTrendChart.dateCount} sessions · Scroll →
+                    </span>
+                  </div>
+
+                  <LineChart
+                    label={
+                      trendMode === "points"
+                        ? "Player performance by day points"
+                        : "Player performance by normalized average"
+                    }
+                    unit={trendMode === "points" ? "pts" : "%"}
+                    height={240}
+                    minPointWidth={72}
+                    scrollToEnd
+                    legend
+                    curve="smooth"
+                    yMax={trendMode === "average" ? 100 : undefined}
+                    data={trendMode === "points" ? performanceTrendChart.pointsData : performanceTrendChart.averageData}
+                    series={performanceTrendChart.series}
+                    formatValue={(v) =>
+                      trendMode === "points"
+                        ? String(Math.round(v * 10) / 10)
+                        : Number.isInteger(v)
+                        ? String(v)
+                        : v.toFixed(1)
+                    }
+                    formatTick={(v) => (trendMode === "points" ? String(Math.round(v)) : `${Math.round(v)}%`)}
+                  />
+
+                  {/* Points vs Average Toggle below graph */}
+                  <div className="pt-2 border-t border-white/5 flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="inline-flex items-center p-1 rounded-full bg-[#16181F] border border-white/10">
+                      <button
+                        type="button"
+                        onClick={() => setTrendMode("points")}
+                        className={`relative px-3.5 py-1.5 rounded-full text-[11px] font-black uppercase tracking-wider transition-colors cursor-pointer ${
+                          trendMode === "points" ? "text-[#14161B]" : "text-white/50 hover:text-white/80"
+                        }`}
+                      >
+                        {trendMode === "points" && (
+                          <motion.span
+                            layoutId="trendModePill"
+                            className="absolute inset-0 rounded-full bg-[#F5BA38]"
+                            transition={{ type: "spring", stiffness: 450, damping: 32 }}
+                          />
+                        )}
+                        <span className="relative z-10">Points</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTrendMode("average")}
+                        className={`relative px-3.5 py-1.5 rounded-full text-[11px] font-black uppercase tracking-wider transition-colors cursor-pointer ${
+                          trendMode === "average" ? "text-[#14161B]" : "text-white/50 hover:text-white/80"
+                        }`}
+                      >
+                        {trendMode === "average" && (
+                          <motion.span
+                            layoutId="trendModePill"
+                            className="absolute inset-0 rounded-full bg-[#9EC9A8]"
+                            transition={{ type: "spring", stiffness: 450, damping: 32 }}
+                          />
+                        )}
+                        <span className="relative z-10">Average %</span>
+                      </button>
+                    </div>
+                    <p className="text-[10px] text-white/40 font-medium">
+                      {trendMode === "points"
+                        ? "Missed days shown as 0 pts"
+                        : "Missed days skipped · adjusts for 2–4 tourneys & 4–8 players"}
+                    </p>
+                  </div>
+                </div>
+              )}
 
               {/* Row 2: Advanced Insights Bento Cards */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

@@ -19,6 +19,7 @@ import { isViewerMode, getViewerSlug, clearViewerMode } from "@/lib/viewerMode";
 import { firestoreSync, mergeTournamentsWithCloud } from "@/lib/firestoreSync";
 import { isFirebaseConfigured } from "@/lib/firebase";
 import { formatDateDDMMYY } from "@/lib/dateUtils";
+import { LineChart, type LineChartDatum, type LineChartSeries } from "@/components/arc/line-chart/line-chart";
 
 interface PlayerLore {
   id: string;
@@ -1133,8 +1134,47 @@ export default function ProfilesPage() {
       }
     }
 
+    list.sort((a, b) => {
+      if (a.date === "Today") return 1;
+      if (b.date === "Today") return -1;
+      return a.date.localeCompare(b.date);
+    });
+
     return list;
   }, [completedDays, dayTable, selectedPlayerId]);
+
+  const activePlayerName = useMemo(
+    () => players.find((p) => p.id === selectedPlayerId)?.name || selectedPlayerId,
+    [players, selectedPlayerId]
+  );
+
+  const profileTrajectorySeries = useMemo<LineChartSeries[]>(
+    () => [
+      {
+        key: "points",
+        label: activePlayerName,
+        color: "#6C79E0",
+        area: true,
+      },
+    ],
+    [activePlayerName]
+  );
+
+  const profileTrajectoryData = useMemo<LineChartDatum[]>(
+    () =>
+      playerSessionTrends.map((s) => ({
+        key: s.date,
+        label: s.date === "Today" ? "Today" : formatDateDDMMYY(s.date),
+        axisLabel: s.date === "Today" ? "Today" : formatDateDDMMYY(s.date),
+        values: { points: s.points },
+        dotColors: s.isTop
+          ? { points: "#F5BA38" }
+          : s.isSpoon
+          ? { points: "#FF5E48" }
+          : undefined,
+      })),
+    [playerSessionTrends]
+  );
 
   // 2. Player Skill Pentagon / Radar Attributes (Certified Court Specs out of 99)
   const playerRadarStats = useMemo(() => {
@@ -1955,84 +1995,21 @@ export default function ProfilesPage() {
 
                 {playerSessionTrends.length >= 2 ? (
                   <div className="space-y-3">
-                    <div className="w-full h-28 relative">
-                      <svg viewBox="0 0 320 90" className="w-full h-full overflow-visible">
-                        <defs>
-                          <linearGradient id="trend-gradient" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="0%" stopColor="#6C79E0" stopOpacity="0.3" />
-                            <stop offset="100%" stopColor="#6C79E0" stopOpacity="0.0" />
-                          </linearGradient>
-                        </defs>
-
-                        {/* Baseline Guides */}
-                        <line x1="20" y1="70" x2="300" y2="70" stroke="rgba(255,255,255,0.06)" strokeWidth="1" strokeDasharray="3 3" />
-                        <line x1="20" y1="20" x2="300" y2="20" stroke="rgba(255,255,255,0.06)" strokeWidth="1" strokeDasharray="3 3" />
-
-                        {(() => {
-                          const maxPts = Math.max(1, ...playerSessionTrends.map((s) => s.points));
-                          const n = playerSessionTrends.length;
-                          const coords = playerSessionTrends.map((s, idx) => {
-                            const x = 20 + (idx / (n - 1)) * 280;
-                            const y = 70 - (s.points / maxPts) * 50;
-                            return { ...s, x, y };
-                          });
-
-                          const pathData = coords.reduce((acc, pt, i) => `${acc} ${i === 0 ? "M" : "L"} ${pt.x} ${pt.y}`, "");
-                          const areaData = `${pathData} L ${coords[coords.length - 1].x} 70 L ${coords[0].x} 70 Z`;
-
-                          return (
-                            <>
-                              {/* Area fill */}
-                              <path d={areaData} fill="url(#trend-gradient)" />
-
-                              {/* Stroke line */}
-                              <path
-                                d={pathData}
-                                fill="none"
-                                stroke="#6C79E0"
-                                strokeWidth="2.5"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                              />
-
-                              {/* Data nodes */}
-                              {coords.map((pt, i) => (
-                                <g key={i}>
-                                  <circle
-                                    cx={pt.x}
-                                    cy={pt.y}
-                                    r={pt.isTop || pt.isSpoon ? "5" : "3.5"}
-                                    fill={pt.isTop ? "#F5BA38" : pt.isSpoon ? "#FF5E48" : "#6C79E0"}
-                                    stroke="#1E2128"
-                                    strokeWidth="2"
-                                  />
-                                  {/* Value bubble above */}
-                                  <text
-                                    x={pt.x}
-                                    y={pt.y - 7}
-                                    textAnchor="middle"
-                                    className="fill-white/80 font-mono"
-                                    style={{ fontSize: "8px", fontWeight: 800 }}
-                                  >
-                                    {pt.points}
-                                  </text>
-                                  {/* Session date label below */}
-                                  <text
-                                    x={pt.x}
-                                    y="84"
-                                    textAnchor="middle"
-                                    className="fill-white/40 font-mono"
-                                    style={{ fontSize: "7px", fontWeight: 700 }}
-                                  >
-                                    {formatDateDDMMYY(pt.date)}
-                                  </text>
-                                </g>
-                              ))}
-                            </>
-                          );
-                        })()}
-                      </svg>
-                    </div>
+                    <LineChart
+                      label="Session-by-session trajectory"
+                      unit="pts"
+                      height={175}
+                      minPointWidth={72}
+                      scrollToEnd
+                      legend={false}
+                      showDots
+                      showValues
+                      curve="smooth"
+                      data={profileTrajectoryData}
+                      series={profileTrajectorySeries}
+                      formatValue={(v) => String(Math.round(v * 10) / 10)}
+                      formatTick={(v) => String(Math.round(v))}
+                    />
 
                     <div className="flex items-center justify-between text-[10px] text-white/50 pt-2 border-t border-white/5">
                       <span className="flex items-center gap-1.5 font-semibold text-[#F5BA38]">
@@ -2042,7 +2019,7 @@ export default function ProfilesPage() {
                         <span className="w-2 h-2 rounded-full bg-[#FF5E48] inline-block" /> Spoon Meet
                       </span>
                       <span className="font-mono font-bold text-white/70">
-                        {playerSessionTrends.length} Completed Sessions
+                        {playerSessionTrends.length} Sessions · Scroll →
                       </span>
                     </div>
                   </div>
