@@ -19,6 +19,7 @@ import { isViewerMode, getViewerSlug, clearViewerMode } from "@/lib/viewerMode";
 import { firestoreSync, mergeTournamentsWithCloud } from "@/lib/firestoreSync";
 import { isFirebaseConfigured } from "@/lib/firebase";
 import { formatDateDDMMYY } from "@/lib/dateUtils";
+import { compareTournamentsOldestFirst, sortTournamentMatchesOldestFirst } from "@/lib/matchOrder";
 import { LineChart, type LineChartDatum, type LineChartSeries } from "@/components/arc/line-chart/line-chart";
 
 interface PlayerLore {
@@ -446,27 +447,8 @@ export default function ProfilesPage() {
 
     const list = Array.from(tourneyMap.values());
 
-    // 5. Strictly sort all tournaments chronologically (Oldest -> Newest)
-    list.sort((a, b) => {
-      const idxA = KNOWN_TOURNEY_ORDER.indexOf(a.id);
-      const idxB = KNOWN_TOURNEY_ORDER.indexOf(b.id);
-      if (idxA !== -1 && idxB !== -1) return idxA - idxB;
-      if (idxA !== -1) return -1;
-      if (idxB !== -1) return 1;
-
-      const timeA = a.createdAt
-        ? new Date(a.createdAt).getTime()
-        : a.date
-        ? new Date(a.date).getTime()
-        : 0;
-      const timeB = b.createdAt
-        ? new Date(b.createdAt).getTime()
-        : b.date
-        ? new Date(b.date).getTime()
-        : 0;
-      if (timeA !== timeB) return timeA - timeB;
-      return (a.orderIndex ?? 0) - (b.orderIndex ?? 0);
-    });
+    // 5. Strictly sort all tournaments chronologically (Oldest -> Newest) via shared helper
+    list.sort(compareTournamentsOldestFirst);
 
     return list;
   }, [pastTournaments, currentTournament, cloudHistory]);
@@ -640,37 +622,8 @@ export default function ProfilesPage() {
         });
       }
 
-      // Matches (Round-Robin & Final) — strictly sorted: round-robin matches by round ASC, then final at the very end
-      const rrMatches = [...(t.matches || [])]
-        .filter((m: any) => m.played && !m.isFinal && m.round !== -1)
-        .sort((m1: any, m2: any) => {
-          const getEffectiveRound = (m: any) => {
-            // In Oct 11 Tournament 2 (jmvuh9gsmv3rfkru), Akshat's match vs Sajal was played first on court
-            if (
-              t.id === "jmvuh9gsmv3rfkru" &&
-              (m.id?.includes("akshat") || m.playerA === "akshat" || m.playerB === "akshat") &&
-              (m.id?.includes("custom-1791717061642") || m.id?.includes("sajal") || isSajalId(m.playerA) || isSajalId(m.playerB))
-            ) {
-              return -0.5;
-            }
-            return m.round ?? 0;
-          };
-          const r1 = getEffectiveRound(m1);
-          const r2 = getEffectiveRound(m2);
-          if (r1 !== r2) return r1 - r2;
-          const t1 = m1.playedAt ? new Date(m1.playedAt).getTime() : 0;
-          const t2 = m2.playedAt ? new Date(m2.playedAt).getTime() : 0;
-          return t1 - t2;
-        });
-
-      const finalMatch = (t.final && t.final.played)
-        ? t.final
-        : (t.matches || []).find((m: any) => m.played && (m.isFinal || m.round === -1));
-
-      const allMatches = [...rrMatches];
-      if (finalMatch) {
-        allMatches.push(finalMatch);
-      }
+      // Matches (Round-Robin / Double-Elimination & Final) — deterministic oldest -> newest via shared helper
+      const allMatches = sortTournamentMatchesOldestFirst(t);
 
       allMatches.forEach((m: any) => {
         const { playerA, playerB, scoreA = 0, scoreB = 0 } = m;

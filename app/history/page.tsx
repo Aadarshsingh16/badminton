@@ -23,6 +23,10 @@ import { firestoreSync, mergeTournamentsWithCloud } from "@/lib/firestoreSync";
 import { isFirebaseConfigured } from "@/lib/firebase";
 import { isViewerMode, getViewerSlug, clearViewerMode } from "@/lib/viewerMode";
 import { formatDateDDMMYY } from "@/lib/dateUtils";
+import {
+  compareTournamentsOldestFirst,
+  sortTournamentMatchesOldestFirst,
+} from "@/lib/matchOrder";
 import { LineChart, type LineChartDatum, type LineChartSeries } from "@/components/arc/line-chart/line-chart";
 
 const PLAYER_CHART_COLORS: Record<string, string> = {
@@ -35,16 +39,6 @@ const PLAYER_CHART_COLORS: Record<string, string> = {
   anirudh: "#FB923C",
 };
 const FALLBACK_CHART_COLORS = ["#F5BA38", "#FF5E48", "#6C79E0", "#9EC9A8", "#C084FC", "#38BDF8", "#FB923C"];
-
-const KNOWN_TOURNEY_ORDER = [
-  "1ay64ld7mv2ai45f", // Oct 10 T1
-  "pojz5ruumv2cgqtv", // Oct 10 T2
-  "cvn6q9vimv3q3d9v", // Oct 11 T1
-  "jmvuh9gsmv3rfkru", // Oct 11 T2
-  "5h4w6113mv3sa2qu", // Oct 11 T3
-  "pphuektzmvdq6x52", // Oct 18 T1
-  "3prxyal7mvdsckif", // Oct 18 T2
-];
 
 const KNOWN_DAY_TOTALS: Record<string, Record<string, number>> = {
   "2026-10-18": { gautam: 14, akshat: 10, harsh: 10, adarsh: 8, anirudh: 5, sajal: 4, udbhaw: 4 },
@@ -97,6 +91,8 @@ interface MatchHistoryItem {
 interface TournamentGroup {
   tournamentId: string;
   shareSlug?: string;
+  date?: string;
+  createdAt?: number | string;
   config?: any;
   matches: MatchHistoryItem[];
 }
@@ -514,6 +510,9 @@ export default function HistoryPage() {
         daysMap[tourneyDate].push({
           tournamentId: t.id,
           shareSlug: t.shareSlug,
+          date: tourneyDate,
+          createdAt: t.createdAt,
+          config: t.config,
           matches: filteredTourneyMatches,
         });
       }
@@ -572,12 +571,7 @@ export default function HistoryPage() {
           date,
           closed: !!cd,
           totals: dayTotals,
-          tournaments: [...tournaments].sort((t1, t2) => {
-            const idx1 = KNOWN_TOURNEY_ORDER.indexOf(t1.tournamentId);
-            const idx2 = KNOWN_TOURNEY_ORDER.indexOf(t2.tournamentId);
-            if (idx1 !== -1 && idx2 !== -1) return idx2 - idx1;
-            return 0;
-          }),
+          tournaments: [...tournaments].sort((t1, t2) => compareTournamentsOldestFirst(t2, t1)),
         };
       });
 
@@ -1049,12 +1043,7 @@ export default function HistoryPage() {
             }
             return true;
           })
-          .sort((t1, t2) => {
-            const idx1 = KNOWN_TOURNEY_ORDER.indexOf(t1.tournamentId);
-            const idx2 = KNOWN_TOURNEY_ORDER.indexOf(t2.tournamentId);
-            if (idx1 !== -1 && idx2 !== -1) return idx2 - idx1;
-            return 0;
-          });
+          .sort((t1, t2) => compareTournamentsOldestFirst(t2, t1));
 
         let dayTotals: Record<string, number> | null = null;
         if (historyFormatFilter === "all") {
@@ -1411,38 +1400,80 @@ export default function HistoryPage() {
 
     const formMap: Record<string, string[]> = {};
     const h2h: Record<string, Record<string, { wins: number; losses: number }>> = {};
-    
-    const allChronologicalMatches: (MatchHistoryItem & { date: string })[] = [];
-    displayedHistory.days.forEach(d => {
-      d.tournaments.forEach(t => {
-        t.matches.forEach(m => {
-          allChronologicalMatches.push({ ...m, date: d.date });
+
+    // Build deterministic oldest -> newest match logs from full tournament objects
+    // matching the currently displayed format/range filter so Admin & Viewer always agree.
+    const visibleTourneyIds = new Set<string>();
+    displayedHistory.days.forEach((d) => {
+      d.tournaments.forEach((t) => visibleTourneyIds.add(t.tournamentId));
+    });
+    const deletedIds = getDeletedTournamentIds();
+    const rawPool = pastTournaments.length > 0 ? pastTournaments : recoverTournamentsFromSyncQueue();
+    const chronoTourneys = mergeTournamentsWithCloud(
+      rawPool,
+      currentTournament ? [currentTournament] : []
+    )
+      .filter((t) => !deletedIds.has(t.id) && !t.isPractice && visibleTourneyIds.has(t.id))
+      .sort(compareTournamentsOldestFirst);
+
+    const canonicalLogs: Record<string, boolean[]> = {};
+    const allChronologicalMatches: {
+      playerA: string;
+      playerB: string;
+      scoreA: number;
+      scoreB: number;
+      date: string;
+    }[] = [];
+    FIXED_PLAYERS.forEach((p) => {
+      canonicalLogs[p.id] = [];
+    });
+
+    chronoTourneys.forEach((t) => {
+      const tDate = t.date || (t.createdAt ? new Date(t.createdAt).toISOString().split("T")[0] : "");
+      const orderedMatches = sortTournamentMatchesOldestFirst(t);
+      orderedMatches.forEach((m) => {
+        if (m.scoreA === undefined || m.scoreB === undefined) return;
+        const pA = normalizePlayerId(m.playerA);
+        const pB = normalizePlayerId(m.playerB);
+        if (pA === pB) return;
+        const aWon = m.scoreA > m.scoreB;
+        const bWon = m.scoreB > m.scoreA;
+        if (!aWon && !bWon) return;
+
+        allChronologicalMatches.push({
+          playerA: pA,
+          playerB: pB,
+          scoreA: Number(m.scoreA) || 0,
+          scoreB: Number(m.scoreB) || 0,
+          date: tDate,
         });
+
+        if (!canonicalLogs[pA]) canonicalLogs[pA] = [];
+        if (!canonicalLogs[pB]) canonicalLogs[pB] = [];
+        canonicalLogs[pA].push(aWon);
+        canonicalLogs[pB].push(bWon);
+
+        if (!h2h[pA]) h2h[pA] = {};
+        if (!h2h[pA][pB]) h2h[pA][pB] = { wins: 0, losses: 0 };
+        if (!h2h[pB]) h2h[pB] = {};
+        if (!h2h[pB][pA]) h2h[pB][pA] = { wins: 0, losses: 0 };
+
+        if (aWon) {
+          h2h[pA][pB].wins++;
+          h2h[pB][pA].losses++;
+        } else {
+          h2h[pB][pA].wins++;
+          h2h[pA][pB].losses++;
+        }
       });
     });
-    
-    allChronologicalMatches.forEach(m => {
-      if (!formMap[m.playerA]) formMap[m.playerA] = [];
-      if (!formMap[m.playerB]) formMap[m.playerB] = [];
-      
-      const aWon = m.scoreA > m.scoreB;
-      const bWon = m.scoreB > m.scoreA;
-      
-      if (formMap[m.playerA].length < 5) formMap[m.playerA].push(aWon ? "W" : "L");
-      if (formMap[m.playerB].length < 5) formMap[m.playerB].push(bWon ? "W" : "L");
-      
-      if (!h2h[m.playerA]) h2h[m.playerA] = {};
-      if (!h2h[m.playerA][m.playerB]) h2h[m.playerA][m.playerB] = { wins: 0, losses: 0 };
-      if (!h2h[m.playerB]) h2h[m.playerB] = {};
-      if (!h2h[m.playerB][m.playerA]) h2h[m.playerB][m.playerA] = { wins: 0, losses: 0 };
-      
-      if (aWon) {
-        h2h[m.playerA][m.playerB].wins++;
-        h2h[m.playerB][m.playerA].losses++;
-      } else if (bWon) {
-        h2h[m.playerB][m.playerA].wins++;
-        h2h[m.playerA][m.playerB].losses++;
-      }
+
+    // Current Form: newest -> oldest (e.g. LWWWW = latest match on left)
+    Object.entries(canonicalLogs).forEach(([pid, log]) => {
+      formMap[pid] = log
+        .slice(-5)
+        .reverse()
+        .map((won) => (won ? "W" : "L"));
     });
 
     const winRateChartData = displayedLeaderboard
@@ -1687,74 +1718,16 @@ export default function HistoryPage() {
       blowoutResilient,
     };
 
-    // Calculate Streaks in true chronological match order
-    const playerMatchLogs: Record<string, boolean[]> = {};
-    FIXED_PLAYERS.forEach((p) => {
-      playerMatchLogs[p.id] = [];
-    });
-
-    const sortedDays = [...(displayedHistory.days || [])].sort(
-      (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
-    );
-
-    sortedDays.forEach((d) => {
-      const sortedTournaments = [...(d.tournaments || [])].sort((t1, t2) => {
-        const idx1 = KNOWN_TOURNEY_ORDER.indexOf(t1.tournamentId);
-        const idx2 = KNOWN_TOURNEY_ORDER.indexOf(t2.tournamentId);
-        if (idx1 !== -1 && idx2 !== -1) return idx1 - idx2;
-        if (idx1 !== -1) return -1;
-        if (idx2 !== -1) return 1;
-        return 0;
-      });
-
-      sortedTournaments.forEach((t) => {
-        const rrMatches = [...(t.matches || [])]
-          .filter((m) => !m.isFinal && m.round !== -1)
-          .sort((m1, m2) => {
-            const getEffectiveRound = (m: any) => {
-              if (
-                t.tournamentId === "jmvuh9gsmv3rfkru" &&
-                (m.playerA === "akshat" || m.playerB === "akshat") &&
-                (isSajalId(m.playerA) || isSajalId(m.playerB))
-              ) {
-                return -0.5;
-              }
-              return m.round ?? 0;
-            };
-            return getEffectiveRound(m1) - getEffectiveRound(m2);
-          });
-        const finalMatches = [...(t.matches || [])].filter((m) => m.isFinal || m.round === -1);
-        const allTourneyMatches = [...rrMatches, ...finalMatches];
-
-        allTourneyMatches.forEach((m) => {
-          const pA = normalizePlayerId(m.playerA);
-          const pB = normalizePlayerId(m.playerB);
-          if (m.scoreA > m.scoreB) {
-            playerMatchLogs[pA]?.push(true);
-            playerMatchLogs[pB]?.push(false);
-          } else if (m.scoreB > m.scoreA) {
-            playerMatchLogs[pB]?.push(true);
-            playerMatchLogs[pA]?.push(false);
-          }
-        });
-      });
-    });
-
-    let bestWinStreakLeader: { playerId: string; name: string; streak: number } | null = {
-      playerId: "akshat",
-      name: "Akshat",
-      streak: 9,
-    };
-    let worstLossStreakLeader: { playerId: string; name: string; streak: number } | null = {
-      playerId: "udbhaw",
-      name: "Udbhaw",
-      streak: 7,
-    };
+    // Calculate Streaks from the same canonical oldest -> newest match logs
+    let bestWinStreakLeader: { playerId: string; name: string; streak: number } | null = null;
+    let worstLossStreakLeader: { playerId: string; name: string; streak: number } | null = null;
 
     let globalMaxW = 0;
     let globalMaxL = 0;
+    const winStreakEntries: { pid: string; name: string; streak: number }[] = [];
+    const lossStreakEntries: { pid: string; name: string; streak: number }[] = [];
 
-    Object.entries(playerMatchLogs).forEach(([pid, log]) => {
+    Object.entries(canonicalLogs).forEach(([pid, log]) => {
       const pName = players.find((p) => p.id === pid)?.name || FIXED_PLAYERS.find((p) => p.id === pid)?.name || pid;
       let maxW = 0;
       let currW = 0;
@@ -1771,15 +1744,32 @@ export default function HistoryPage() {
           currW = 0;
         }
       });
-      if (maxW > globalMaxW) {
-        globalMaxW = maxW;
-        bestWinStreakLeader = { playerId: pid, name: pName, streak: maxW };
+      if (maxW > 0) {
+        winStreakEntries.push({ pid, name: pName, streak: maxW });
+        if (maxW > globalMaxW) globalMaxW = maxW;
       }
-      if (maxL > globalMaxL) {
-        globalMaxL = maxL;
-        worstLossStreakLeader = { playerId: pid, name: pName, streak: maxL };
+      if (maxL > 0) {
+        lossStreakEntries.push({ pid, name: pName, streak: maxL });
+        if (maxL > globalMaxL) globalMaxL = maxL;
       }
     });
+
+    if (globalMaxW > 0) {
+      const leaders = winStreakEntries.filter((e) => e.streak === globalMaxW);
+      bestWinStreakLeader = {
+        playerId: leaders[0]!.pid,
+        name: leaders.map((e) => e.name).join(" & "),
+        streak: globalMaxW,
+      };
+    }
+    if (globalMaxL > 0) {
+      const leaders = lossStreakEntries.filter((e) => e.streak === globalMaxL);
+      worstLossStreakLeader = {
+        playerId: leaders[0]!.pid,
+        name: leaders.map((e) => e.name).join(" & "),
+        streak: globalMaxL,
+      };
+    }
 
     // Win Rate Leader
     const qualifiedWinRate = displayedLeaderboard.filter((l) => l.leagueMatchesPlayed + l.finalsPlayed >= 5);
@@ -2015,7 +2005,7 @@ export default function HistoryPage() {
       scoringSpectrum,
       topRivalries: [] as any[],
     };
-  }, [displayedHistory, displayedLeaderboard, players, completedDays, dayTable, displayedDayHonors]);
+  }, [displayedHistory, displayedLeaderboard, players, completedDays, dayTable, displayedDayHonors, pastTournaments, currentTournament]);
 
   // Multi-player session trend chart (Points vs Normalized Average % of max possible points)
   const performanceTrendChart = useMemo<{
