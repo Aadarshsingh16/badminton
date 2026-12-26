@@ -511,6 +511,11 @@ export default function ProfilesPage() {
         pointDiff: number;
         shutsDelivered: number;
         shutsReceived: number;
+        lossPointsFor: number;
+        lossTargetSum: number;
+        last10Wins: number;
+        last10Played: number;
+        dailyPcts: number[];
         clutchMatches: number;
         clutchWins: number;
         clutchLosses: number;
@@ -538,7 +543,10 @@ export default function ProfilesPage() {
       };
     } = {};
 
-    const playerMatchLog: Record<string, { won: boolean; isFinal: boolean; diff: number; oppId: string }[]> = {};
+    const playerMatchLog: Record<
+      string,
+      { won: boolean; isFinal: boolean; diff: number; oppId: string; scoreFor: number; targetScore: number }[]
+    > = {};
 
     FIXED_PLAYERS.forEach((p) => {
       playerMatchLog[p.id] = [];
@@ -558,6 +566,11 @@ export default function ProfilesPage() {
         pointDiff: 0,
         shutsDelivered: 0,
         shutsReceived: 0,
+        lossPointsFor: 0,
+        lossTargetSum: 0,
+        last10Wins: 0,
+        last10Played: 0,
+        dailyPcts: [],
         clutchMatches: 0,
         clutchWins: 0,
         clutchLosses: 0,
@@ -714,7 +727,16 @@ export default function ProfilesPage() {
         stats[pB].h2h[pA].pointsFor += scoreB;
         stats[pB].h2h[pA].pointsAgainst += scoreA;
 
-        const isFinalMatch = !!m.isFinal || m.round === -1 || m.bracket === "grand_final" || m.shortform === "GF";
+        const isFinalMatch =
+          !!m.isFinal ||
+          m.round === -1 ||
+          m.id === "de-gf" ||
+          m.bracket === "grand_final" ||
+          m.bracket === "grand-final" ||
+          m.shortform === "GF";
+        const targetScore = isFinalMatch
+          ? m.targetScore ?? t.config?.finalWinScore ?? 6
+          : m.targetScore ?? t.config?.winScore ?? 5;
         const isDEMatch = !!(
           m.bracket ||
           m.bracketRound ||
@@ -748,8 +770,10 @@ export default function ProfilesPage() {
         }
 
         if (scoreA > scoreB) {
-          playerMatchLog[pA]?.push({ won: true, isFinal: isFinalMatch, diff, oppId: pB });
-          playerMatchLog[pB]?.push({ won: false, isFinal: isFinalMatch, diff, oppId: pA });
+          playerMatchLog[pA]?.push({ won: true, isFinal: isFinalMatch, diff, oppId: pB, scoreFor: scoreA, targetScore });
+          playerMatchLog[pB]?.push({ won: false, isFinal: isFinalMatch, diff, oppId: pA, scoreFor: scoreB, targetScore });
+          stats[pB].lossPointsFor += scoreB;
+          stats[pB].lossTargetSum += targetScore;
           stats[pA].wins += 1;
           stats[pB].losses += 1;
           stats[pA].h2h[pB].won += 1;
@@ -786,8 +810,10 @@ export default function ProfilesPage() {
             }
           }
         } else if (scoreB > scoreA) {
-          playerMatchLog[pB]?.push({ won: true, isFinal: isFinalMatch, diff, oppId: pA });
-          playerMatchLog[pA]?.push({ won: false, isFinal: isFinalMatch, diff, oppId: pB });
+          playerMatchLog[pB]?.push({ won: true, isFinal: isFinalMatch, diff, oppId: pA, scoreFor: scoreB, targetScore });
+          playerMatchLog[pA]?.push({ won: false, isFinal: isFinalMatch, diff, oppId: pB, scoreFor: scoreA, targetScore });
+          stats[pA].lossPointsFor += scoreA;
+          stats[pA].lossTargetSum += targetScore;
           stats[pB].wins += 1;
           stats[pA].losses += 1;
           stats[pB].h2h[pA].won += 1;
@@ -826,7 +852,82 @@ export default function ProfilesPage() {
       });
     });
 
-    // Compute streaks, form & clutch rating for all players
+    // Compute streaks, form, clutch & daily normalized % across played sessions
+    const playedByDate = new Map<string, any[]>();
+    filteredTourneys.forEach((t) => {
+      const hasPlayed = (t.matches || []).some((m: any) => m.played) || !!t.final?.played;
+      if (!hasPlayed) return;
+      const d = t.date || (t.createdAt ? new Date(t.createdAt).toISOString().split("T")[0] : null);
+      if (!d) return;
+      const list = playedByDate.get(d) || [];
+      list.push(t);
+      playedByDate.set(d, list);
+    });
+    const cdMap = new Map<string, any>();
+    (completedDays || []).forEach((cd) => {
+      if (cd?.date) cdMap.set(cd.date, cd);
+    });
+    Array.from(playedByDate.keys())
+      .sort((a, b) => a.localeCompare(b))
+      .forEach((date) => {
+        const tsList = playedByDate.get(date) || [];
+        const cd = cdMap.get(date);
+        const ptsMaps = tsList.map((t) => ({
+          t,
+          pm:
+            t.dayPointsAwarded && Object.keys(t.dayPointsAwarded).length > 0
+              ? t.dayPointsAwarded
+              : computeDayPoints(t),
+        }));
+        FIXED_PLAYERS.forEach((p) => {
+          let maxP = 0;
+          let tPts = 0;
+          let playedAny = false;
+          ptsMaps.forEach(({ t, pm }) => {
+            const participated =
+              (t.playerIds || []).some((id: string) => id === p.id || (p.id === "sajal" && isSajalId(id))) ||
+              (t.matches || []).some(
+                (m: any) =>
+                  m.played &&
+                  (m.playerA === p.id ||
+                    m.playerB === p.id ||
+                    (p.id === "sajal" && (isSajalId(m.playerA) || isSajalId(m.playerB))))
+              );
+            if (!participated) return;
+            playedAny = true;
+            maxP += Math.max(t.playerIds?.length || 0, 1);
+            if (pm) {
+              if (pm[p.id] !== undefined) tPts += Number(pm[p.id]) || 0;
+              if (p.id === "sajal") {
+                for (const alias of SAJAL_ALIASES) {
+                  if (pm[alias] !== undefined) tPts += Number(pm[alias]) || 0;
+                }
+              }
+            }
+          });
+          if (!playedAny || maxP <= 0) return;
+          let basisPts = tPts;
+          if (statsFormatFilter === "all" && cd?.totals) {
+            let found = false;
+            let cdSum = 0;
+            if (cd.totals[p.id] !== undefined) {
+              cdSum += Number(cd.totals[p.id]) || 0;
+              found = true;
+            }
+            if (p.id === "sajal") {
+              for (const alias of SAJAL_ALIASES) {
+                if (cd.totals[alias] !== undefined) {
+                  cdSum += Number(cd.totals[alias]) || 0;
+                  found = true;
+                }
+              }
+            }
+            if (found) basisPts = cdSum;
+          }
+          stats[p.id].dailyPcts.push((basisPts / maxP) * 100);
+        });
+      });
+
     FIXED_PLAYERS.forEach((p) => {
       const log = playerMatchLog[p.id] || [];
       const clutchM = log.filter((m) => m.diff === 1);
@@ -834,6 +935,9 @@ export default function ProfilesPage() {
       stats[p.id].clutchWins = clutchM.filter((m) => m.won).length;
       stats[p.id].clutchLosses = clutchM.filter((m) => !m.won).length;
       stats[p.id].recentForm = log.slice(-5).reverse().map((m) => (m.won ? "W" : "L"));
+      const last10 = log.slice(-10);
+      stats[p.id].last10Played = last10.length;
+      stats[p.id].last10Wins = last10.filter((m) => m.won).length;
 
       let maxW = 0;
       let currW = 0;
@@ -1176,51 +1280,214 @@ export default function ProfilesPage() {
     [playerSessionTrends]
   );
 
-  // 2. Player Skill Pentagon / Radar Attributes (Certified Court Specs out of 99)
+  // 2. Player Skill Pentagon / Radar Attributes (squad-calibrated 5-axis ratings)
   const playerRadarStats = useMemo(() => {
-    const avgPts = activeStats.matchesPlayed > 0 ? activeStats.leaguePoints / activeStats.matchesPlayed : 0;
-    const offense = Math.min(99, Math.max(45, Math.round(avgPts * 30 + activeStats.shutsDelivered * 3)));
+    const squadIds = FIXED_PLAYERS.map((p) => p.id).filter((id) => (playerStatsMap[id]?.matchesPlayed || 0) > 0);
+    const activeIds = squadIds.length > 0 ? squadIds : FIXED_PLAYERS.map((p) => p.id);
+    const maxFinalsSquad = Math.max(1, ...activeIds.map((id) => playerStatsMap[id]?.finalsPlayed || 0));
 
-    const defense = Math.min(
-      99,
-      Math.max(40, Math.round(82 - activeStats.shutsReceived * 6 + (activeStats.pointDiff > 0 ? 8 : -8)))
-    );
+    type RawEntry = {
+      agg: number;
+      res: number;
+      cons: number;
+      clutch: number;
+      form: number;
+      blowRate: number;
+      avgDiff: number;
+      shutAvoid: number;
+      avgLossPts: number;
+      avgDayPct: number;
+      stdDayPct: number;
+      finalsWon: number;
+      finalsLost: number;
+      finalsPlayed: number;
+      finalsWrPct: number;
+      last10W: number;
+      last10L: number;
+      last3Avg: number;
+    };
 
-    const finalsWr = activeStats.finalsPlayed > 0 ? (activeStats.tournamentsWon / activeStats.finalsPlayed) * 100 : winRate;
-    const tightWr = activeStats.clutchMatches > 0 ? (activeStats.clutchWins / activeStats.clutchMatches) * 100 : winRate;
-    const clutch = Math.min(99, Math.max(40, Math.round(finalsWr * 0.6 + tightWr * 0.4)));
+    const rawById: Record<string, RawEntry> = {};
+    activeIds.forEach((id) => {
+      const s = playerStatsMap[id];
+      const m = s?.matchesPlayed || 0;
+      const losses = s?.losses || 0;
+      const blowRate = m > 0 ? (s.shutsDelivered / m) * 100 : 0;
+      const avgDiff = m > 0 ? s.pointDiff / m : 0;
+      const shutAvoid = m > 0 ? 100 - (s.shutsReceived / m) * 100 : 50;
+      const lossFightPct = (s?.lossTargetSum || 0) > 0 ? (s.lossPointsFor / s.lossTargetSum) * 100 : 50;
+      const avgLossPts = losses > 0 ? s.lossPointsFor / losses : 0;
 
-    const streakBonus = Math.min(25, activeStats.longestWinStreak * 5);
-    const consistency = Math.min(99, Math.max(45, Math.round(winRate * 0.7 + streakBonus)));
+      const dp = s?.dailyPcts || [];
+      const avgDayPct = dp.length > 0 ? dp.reduce((a, b) => a + b, 0) / dp.length : 0;
+      const stdDayPct =
+        dp.length > 1
+          ? Math.sqrt(dp.reduce((acc, v) => acc + (v - avgDayPct) ** 2, 0) / dp.length)
+          : 0;
 
-    const maxMatchesSquad = Math.max(1, ...Object.values(playerStatsMap).map((s) => s.matchesPlayed));
-    const stamina = Math.min(99, Math.max(50, Math.round((activeStats.matchesPlayed / maxMatchesSquad) * 95)));
+      const fPlayed = s?.finalsPlayed || 0;
+      const fWon = s?.finalsWon || 0;
+      const fLost = s?.finalsLost || 0;
+      const finalsWrPct = fPlayed > 0 ? (fWon / fPlayed) * 100 : 0;
+      const appPct = (fPlayed / maxFinalsSquad) * 100;
 
-    const overallRating = Math.round((offense + defense + clutch + consistency + stamina) / 5);
+      const last10Played = s?.last10Played || 0;
+      const last10W = s?.last10Wins || 0;
+      const last10L = Math.max(0, last10Played - last10W);
+      const last10Wr = last10Played > 0 ? (last10W / last10Played) * 100 : 50;
+      const last3 = dp.slice(-3);
+      const last3Avg = last3.length > 0 ? last3.reduce((a, b) => a + b, 0) / last3.length : avgDayPct;
 
-    const cx = 140;
-    const cy = 130;
-    const radius = 75;
+      rawById[id] = {
+        // Blowout rate leads Aggression, paired with average point diff
+        agg: blowRate * 0.8 + Math.max(0, Math.min(100, (avgDiff + 2) * 25)) * 0.2,
+        // Shutout avoidance + how hard player fights in losses
+        res: shutAvoid * 0.5 + lossFightPct * 0.5,
+        // High daily % rewarded, wide day-to-day swings mildly penalized
+        cons: avgDayPct - Math.min(18, stdDayPct * 0.35),
+        // Strictly Finals win rate + Finals appearances (rewards reaching & winning finals)
+        clutch: finalsWrPct * 0.55 + appPct * 0.45,
+        // Blend of last 10 matches win rate + last 3 sessions normalized %
+        form: last10Wr * 0.55 + last3Avg * 0.45,
+        blowRate,
+        avgDiff,
+        shutAvoid,
+        avgLossPts,
+        avgDayPct,
+        stdDayPct,
+        finalsWon: fWon,
+        finalsLost: fLost,
+        finalsPlayed: fPlayed,
+        finalsWrPct,
+        last10W,
+        last10L,
+        last3Avg,
+      };
+    });
+
+    const scaleAxis = (
+      id: string,
+      key: "agg" | "res" | "cons" | "clutch" | "form",
+      floor: number,
+      ceil: number
+    ) => {
+      const vals = activeIds.map((pid) => rawById[pid]?.[key] ?? 0);
+      const lo = Math.min(...vals);
+      const hi = Math.max(...vals);
+      const v = rawById[id]?.[key] ?? lo;
+      if (hi - lo < 1e-6) return Math.round((floor + ceil) / 2);
+      return Math.round(floor + ((v - lo) / (hi - lo)) * (ceil - floor));
+    };
+
+    const me = rawById[selectedPlayerId] || {
+      agg: 0,
+      res: 0,
+      cons: 0,
+      clutch: 0,
+      form: 0,
+      blowRate: 0,
+      avgDiff: 0,
+      shutAvoid: 0,
+      avgLossPts: 0,
+      avgDayPct: 0,
+      stdDayPct: 0,
+      finalsWon: 0,
+      finalsLost: 0,
+      finalsPlayed: 0,
+      finalsWrPct: 0,
+      last10W: 0,
+      last10L: 0,
+      last3Avg: 0,
+    };
+
+    // Squad-calibrated sports curve: top player lands ~90-92 OVR, squad spans ~56-92
+    const aggression = scaleAxis(selectedPlayerId, "agg", 58, 92);
+    const consistency = scaleAxis(selectedPlayerId, "cons", 58, 91);
+    const form = scaleAxis(selectedPlayerId, "form", 56, 91);
+    const resilience = scaleAxis(selectedPlayerId, "res", 58, 91);
+    const clutch = scaleAxis(selectedPlayerId, "clutch", 54, 92);
+
+    const overallRating = Math.round((aggression + consistency + form + resilience + clutch) / 5);
+
+    const formatSigned = (n: number) => `${n >= 0 ? "+" : ""}${n.toFixed(1)}`;
+
     const axes = [
-      { key: "offense", label: "Offense", emoji: "⚡", value: offense },
-      { key: "consistency", label: "Consistency", emoji: "🎯", value: consistency },
-      { key: "stamina", label: "Stamina", emoji: "🔋", value: stamina },
-      { key: "defense", label: "Defense", emoji: "🛡️", value: defense },
-      { key: "clutch", label: "Clutch", emoji: "💓", value: clutch },
+      {
+        key: "aggression",
+        label: "Aggression",
+        emoji: "🔥",
+        value: aggression,
+        detail: `${me.blowRate.toFixed(1)}% blowouts · ${formatSigned(me.avgDiff)} avg diff`,
+      },
+      {
+        key: "consistency",
+        label: "Consistency",
+        emoji: "🎯",
+        value: consistency,
+        detail: `${me.avgDayPct.toFixed(1)}% avg day · ±${me.stdDayPct.toFixed(0)}% swing`,
+      },
+      {
+        key: "form",
+        label: "Form",
+        emoji: "⚡",
+        value: form,
+        detail: `L10: ${me.last10W}W-${me.last10L}L · ${me.last3Avg.toFixed(0)}% last 3 days`,
+      },
+      {
+        key: "resilience",
+        label: "Resilience",
+        emoji: "🛡️",
+        value: resilience,
+        detail: `${me.shutAvoid.toFixed(0)}% shutout-free · ${me.avgLossPts.toFixed(1)} pts in L`,
+      },
+      {
+        key: "clutch",
+        label: "Clutch",
+        emoji: "🏆",
+        value: clutch,
+        detail:
+          me.finalsPlayed > 0
+            ? `${me.finalsWon}W-${me.finalsLost}L finals (${Math.round(me.finalsWrPct)}%)`
+            : "No finals played yet",
+      },
     ];
 
+    const cx = 160;
+    const cy = 148;
+    const radius = 74;
     const angleStep = (2 * Math.PI) / 5;
     const startAngle = -Math.PI / 2;
 
     const dataPoints = axes.map((axis, i) => {
       const angle = startAngle + i * angleStep;
       const r = (axis.value / 100) * radius;
+      let labelX = cx + (radius + 26) * Math.cos(angle);
+      let labelY = cy + (radius + 22) * Math.sin(angle);
+      let textAnchor: "start" | "middle" | "end" = "middle";
+      if (i === 0) {
+        labelX = cx;
+        labelY = cy - radius - 26;
+        textAnchor = "middle";
+      } else if (i === 1) {
+        labelX = cx + (radius + 14) * Math.cos(angle);
+        labelY = cy + (radius + 10) * Math.sin(angle);
+        textAnchor = "start";
+      } else if (i === 2 || i === 3) {
+        labelX = cx + (radius + 28) * Math.cos(angle);
+        labelY = cy + (radius + 22) * Math.sin(angle);
+        textAnchor = "middle";
+      } else if (i === 4) {
+        labelX = cx + (radius + 14) * Math.cos(angle);
+        labelY = cy + (radius + 10) * Math.sin(angle);
+        textAnchor = "end";
+      }
       return {
         ...axis,
         x: cx + r * Math.cos(angle),
         y: cy + r * Math.sin(angle),
-        labelX: cx + (radius + 20) * Math.cos(angle),
-        labelY: cy + (radius + 14) * Math.sin(angle),
+        labelX,
+        labelY,
+        textAnchor,
       };
     });
 
@@ -1245,7 +1512,7 @@ export default function ProfilesPage() {
       cy,
       radius,
     };
-  }, [activeStats, winRate, playerStatsMap]);
+  }, [playerStatsMap, selectedPlayerId]);
 
   // 3. Head-to-Head Comparison "Tale of the Tape"
   const compareOpponent = useMemo(() => {
@@ -1602,7 +1869,7 @@ export default function ProfilesPage() {
                       <h3 className="text-[#F3F4EE] font-black text-xs uppercase tracking-wider">Court Skill Radar</h3>
                     </div>
                     <p className="text-[11px] text-white/40 font-medium mt-0.5">
-                      5-axis attribute radar calibrated from official match performance
+                      5 data-backed axes calibrated relative to your squad
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#F5BA38]/15 border border-[#F5BA38]/30 text-[#F5BA38] font-black text-xs font-mono shadow-2xs">
@@ -1613,8 +1880,8 @@ export default function ProfilesPage() {
 
                 {/* SVG Pentagon Visualization & Stat Bars */}
                 <div className="flex flex-col sm:flex-row items-center justify-center gap-6 py-2">
-                  <div className="w-[280px] h-[260px] flex items-center justify-center relative shrink-0">
-                    <svg viewBox="0 0 280 260" className="w-full h-full overflow-visible">
+                  <div className="w-full max-w-[320px] h-[270px] flex items-center justify-center relative shrink-0">
+                    <svg viewBox="0 0 320 270" className="w-full h-full overflow-visible">
                       <defs>
                         <radialGradient id="radar-glow" cx="50%" cy="50%" r="50%">
                           <stop offset="0%" stopColor="#6C79E0" stopOpacity="0.4" />
@@ -1676,19 +1943,19 @@ export default function ProfilesPage() {
                       {playerRadarStats.axes.map((pt, idx) => (
                         <g key={`lbl-${idx}`} transform={`translate(${pt.labelX}, ${pt.labelY})`}>
                           <text
-                            textAnchor="middle"
+                            textAnchor={pt.textAnchor}
                             dominantBaseline="central"
-                            className="fill-white/80"
+                            className="fill-white/85"
                             style={{ fontSize: "10px", fontWeight: 800 }}
                           >
                             {pt.emoji} {pt.label}
                           </text>
                           <text
-                            y="11"
-                            textAnchor="middle"
+                            y="12"
+                            textAnchor={pt.textAnchor}
                             dominantBaseline="central"
                             className="fill-[#F5BA38] font-mono"
-                            style={{ fontSize: "9px", fontWeight: 900 }}
+                            style={{ fontSize: "9.5px", fontWeight: 900 }}
                           >
                             {pt.value}
                           </text>
@@ -1697,18 +1964,23 @@ export default function ProfilesPage() {
                     </svg>
                   </div>
 
-                  {/* Attribute Progress Bars */}
+                  {/* Attribute Progress Bars with Real-Data Subtitles */}
                   <div className="w-full space-y-2">
                     {playerRadarStats.axes.map((stat, idx) => (
                       <div
                         key={idx}
-                        className="p-2.5 rounded-xl bg-[#16181F] border border-white/5 flex items-center justify-between text-xs"
+                        className="p-2.5 px-3 rounded-xl bg-[#16181F] border border-white/5 flex items-center justify-between gap-3 text-xs"
                       >
-                        <span className="font-extrabold text-[#F3F4EE] flex items-center gap-1.5">
-                          <span>{stat.emoji}</span>
-                          <span>{stat.label}</span>
-                        </span>
-                        <div className="flex items-center gap-2">
+                        <div className="min-w-0">
+                          <span className="font-extrabold text-[#F3F4EE] flex items-center gap-1.5">
+                            <span>{stat.emoji}</span>
+                            <span>{stat.label}</span>
+                          </span>
+                          <p className="text-[10px] text-white/40 font-medium mt-0.5 truncate">
+                            {stat.detail}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
                           <div className="w-20 h-1.5 rounded-full bg-white/10 overflow-hidden">
                             <div
                               className="h-full rounded-full bg-gradient-to-r from-[#6C79E0] to-[#F5BA38]"
