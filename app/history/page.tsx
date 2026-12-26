@@ -26,6 +26,7 @@ import { formatDateDDMMYY } from "@/lib/dateUtils";
 import {
   compareTournamentsOldestFirst,
   sortTournamentMatchesOldestFirst,
+  isFinalMatch,
 } from "@/lib/matchOrder";
 import { LineChart, type LineChartDatum, type LineChartSeries } from "@/components/arc/line-chart/line-chart";
 
@@ -123,6 +124,9 @@ interface LeaderboardEntry {
   leaguePoints: number;
   leaguePointDiff: number;
   leagueWinRate: number;
+  totalMatchesPlayed: number;
+  totalWins: number;
+  overallWinRate: number;
   shutoutWins: number;
   shutoutLosses: number;
   highestWinMargin: number;
@@ -782,8 +786,8 @@ export default function HistoryPage() {
           }
         }
 
-        // League / bracket matches
-        t.matches.filter(m => m.played).forEach(m => {
+        // League / bracket matches (exclude finals so DE grand finals are never double-counted)
+        t.matches.filter((m) => m.played && !isFinalMatch(m)).forEach((m) => {
           const isA = m.playerA === p.id || (p.id === "sajal" && isSajalId(m.playerA));
           const isB = m.playerB === p.id || (p.id === "sajal" && isSajalId(m.playerB));
           if (isA || isB) {
@@ -834,13 +838,16 @@ export default function HistoryPage() {
           }
         });
 
-        // Finals
-        if (t.final?.played) {
-          const isA = t.final.playerA === p.id || (p.id === "sajal" && isSajalId(t.final.playerA));
-          const isB = t.final.playerB === p.id || (p.id === "sajal" && isSajalId(t.final.playerB));
+        // Finals (deduplicated between t.final and DE grand final inside t.matches)
+        const finalMatch = t.final?.played
+          ? t.final
+          : (t.matches || []).find((m) => m.played && isFinalMatch(m));
+        if (finalMatch) {
+          const isA = finalMatch.playerA === p.id || (p.id === "sajal" && isSajalId(finalMatch.playerA));
+          const isB = finalMatch.playerB === p.id || (p.id === "sajal" && isSajalId(finalMatch.playerB));
           if (isA || isB) {
             finalsPlayed++;
-            const m = t.final;
+            const m = finalMatch;
             const myScore = isA ? (m.scoreA ?? 0) : (m.scoreB ?? 0);
             const oppScore = isA ? (m.scoreB ?? 0) : (m.scoreA ?? 0);
             if (myScore > oppScore) {
@@ -889,6 +896,12 @@ export default function HistoryPage() {
         leaguePoints,
         leaguePointDiff,
         leagueWinRate: leagueMatchesPlayed > 0 ? Math.round((leagueWins / leagueMatchesPlayed) * 1000) / 10 : 0,
+        totalMatchesPlayed: leagueMatchesPlayed + finalsPlayed,
+        totalWins: leagueWins + finalsWon,
+        overallWinRate:
+          leagueMatchesPlayed + finalsPlayed > 0
+            ? Math.round(((leagueWins + finalsWon) / (leagueMatchesPlayed + finalsPlayed)) * 1000) / 10
+            : 0,
         shutoutWins,
         shutoutLosses,
         highestWinMargin,
@@ -1342,9 +1355,17 @@ export default function HistoryPage() {
         if (historyFormatFilter === "double-elimination" && st.bracketMatches > 0) {
           entry.leagueMatchesPlayed = st.bracketMatches;
           entry.leagueWins = st.bracketWins;
-          entry.leagueWinRate = Number(((st.bracketWins / st.bracketMatches) * 100).toFixed(1));
+          entry.leagueWinRate = Math.round((st.bracketWins / st.bracketMatches) * 1000) / 10;
         }
       }
+
+      // Always keep total match counts & overall win rate combined (League/Bracket + Finals)
+      entry.totalMatchesPlayed = entry.leagueMatchesPlayed + (entry.finalsPlayed || 0);
+      entry.totalWins = entry.leagueWins + (entry.finalsWon || 0);
+      entry.overallWinRate =
+        entry.totalMatchesPlayed > 0
+          ? Math.round((entry.totalWins / entry.totalMatchesPlayed) * 1000) / 10
+          : 0;
 
       const pl = placementMap[normId];
       if (pl) {
@@ -1481,7 +1502,7 @@ export default function HistoryPage() {
       .map(l => ({
         name: l.name,
         "League WR %": l.leagueWinRate,
-        "Finals WR %": l.finalsPlayed > 0 ? Math.round((l.finalsWon / l.finalsPlayed) * 100) : 0,
+        "Finals WR %": l.finalsPlayed > 0 ? Math.round((l.finalsWon / l.finalsPlayed) * 1000) / 10 : 0,
       }));
 
     const dominanceData = players.map(p => {
@@ -1578,7 +1599,7 @@ export default function HistoryPage() {
         finalsPlayed: l.finalsPlayed || 0,
         finalsWon: l.finalsWon || 0,
         finalsLost: Math.max(0, (l.finalsPlayed || 0) - (l.finalsWon || 0)),
-        winRate: l.finalsPlayed > 0 ? Math.round(((l.finalsWon || 0) / l.finalsPlayed) * 100) : 0,
+        winRate: l.finalsPlayed > 0 ? Math.round(((l.finalsWon || 0) / l.finalsPlayed) * 1000) / 10 : 0,
       }))
       .sort((a, b) => b.finalsWon - a.finalsWon || b.finalsPlayed - a.finalsPlayed || b.winRate - a.winRate);
 
@@ -1691,7 +1712,7 @@ export default function HistoryPage() {
     const thrillerLeader = thrillerLeaderRaw
       ? {
           ...thrillerLeaderRaw,
-          thrillerWinRate: Math.round((thrillerLeaderRaw.thrillerWins / thrillerLeaderRaw.thrillerMatches) * 100),
+          thrillerWinRate: Math.round((thrillerLeaderRaw.thrillerWins / thrillerLeaderRaw.thrillerMatches) * 1000) / 10,
         }
       : null;
 
@@ -1771,11 +1792,16 @@ export default function HistoryPage() {
       };
     }
 
-    // Win Rate Leader
-    const qualifiedWinRate = displayedLeaderboard.filter((l) => l.leagueMatchesPlayed + l.finalsPlayed >= 5);
-    const winRateLeader = qualifiedWinRate.length > 0
-      ? qualifiedWinRate.reduce((prev, current) => (current.leagueWinRate > prev.leagueWinRate ? current : prev), qualifiedWinRate[0])
-      : displayedLeaderboard[0] || null;
+    // Win Rate Leader (Overall: League/Bracket + Finals combined)
+    const qualifiedWinRate = displayedLeaderboard.filter((l) => l.totalMatchesPlayed >= 5);
+    const winRatePool = qualifiedWinRate.length > 0 ? qualifiedWinRate : displayedLeaderboard;
+    const winRateLeader =
+      winRatePool.length > 0
+        ? winRatePool.reduce(
+            (prev, current) => (current.overallWinRate > prev.overallWinRate ? current : prev),
+            winRatePool[0]
+          )
+        : null;
 
     // Daily Crown Leader (Most Day 1st Places)
     let dayChampLeader: { playerId: string; name: string; count: number } | null = null;
@@ -2446,7 +2472,7 @@ export default function HistoryPage() {
                 const totalBracketMatches = player.leagueMatchesPlayed ?? 0;
                 const totalBracketWins = player.leagueWins ?? 0;
                 const bracketLosses = Math.max(0, totalBracketMatches - totalBracketWins);
-                const bracketWinRate = totalBracketMatches > 0 ? Math.round((totalBracketWins / totalBracketMatches) * 100) : 0;
+                const bracketWinRate = totalBracketMatches > 0 ? Math.round((totalBracketWins / totalBracketMatches) * 1000) / 10 : 0;
 
                 return (
                   <tr key={player.playerId} className="hover:bg-white/5 transition-colors">
@@ -2512,7 +2538,7 @@ export default function HistoryPage() {
                         {totalBracketWins}W - {bracketLosses}L
                       </span>
                       <span className="text-[10px] text-white/40 font-semibold ml-1">
-                        ({bracketWinRate}%)
+                        ({bracketWinRate.toFixed(1)}%)
                       </span>
                     </td>
                   </tr>
@@ -3381,18 +3407,21 @@ export default function HistoryPage() {
                             </div>
                             <div className="text-[10px] text-white/40 font-semibold flex items-center gap-1.5 mt-0.5">
                               {leaderboardCategory === "day" && (
-                                <span>
-                                  {entry.finalsWon} {entry.finalsWon === 1 ? "final" : "finals"} won • {entry.leagueWins}{" "}
-                                  {historyFormatFilter === "double-elimination"
-                                    ? entry.leagueWins === 1 ? "bracket win" : "bracket wins"
-                                    : entry.leagueWins === 1 ? "match win" : "match wins"}
+                                <span className="inline-flex items-center flex-wrap gap-x-1">
+                                  <span>
+                                    {entry.finalsWon} {entry.finalsWon === 1 ? "final" : "finals"} won • {entry.totalWins}{" "}
+                                    {entry.totalWins === 1 ? "win" : "wins"}
+                                  </span>
+                                  <span className="text-[#9EC9A8] font-bold">
+                                    • {entry.overallWinRate.toFixed(1)}%
+                                  </span>
                                 </span>
                               )}
                               {leaderboardCategory === "league" && (
                                 <>
                                   <span>{entry.leagueWins}W - {entry.leagueMatchesPlayed - entry.leagueWins}L</span>
                                   <span>•</span>
-                                  <span className="text-[#9EC9A8] font-bold">{entry.leagueWinRate}% win</span>
+                                  <span className="text-[#9EC9A8] font-bold">{entry.leagueWinRate.toFixed(1)}% win</span>
                                 </>
                               )}
                               {leaderboardCategory === "finals" && (
@@ -3770,7 +3799,7 @@ export default function HistoryPage() {
                         <div className="flex items-center justify-between mt-1">
                            <div className="flex flex-col">
                              <span className="text-[11px] font-black text-[#F3F4EE]">{advancedInsights.statLeaders.winRateLeader.name}</span>
-                             <span className="text-[10px] font-bold text-[#6C79E0]">{advancedInsights.statLeaders.winRateLeader.leagueWinRate}% win rate</span>
+                             <span className="text-[10px] font-bold text-[#6C79E0]">{advancedInsights.statLeaders.winRateLeader.overallWinRate.toFixed(1)}% overall WR</span>
                            </div>
                            <span className="text-lg opacity-90">📈</span>
                         </div>
@@ -3973,7 +4002,7 @@ export default function HistoryPage() {
                                   : "text-white/40"
                               }
                             >
-                              {player.finalsPlayed > 0 ? `${player.winRate}%` : "—"}
+                              {player.finalsPlayed > 0 ? `${player.winRate.toFixed(1)}%` : "—"}
                             </span>
                           </td>
                         </tr>

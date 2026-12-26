@@ -1097,7 +1097,7 @@ export default function ProfilesPage() {
   const currentRank = rankIndex !== -1 ? rankIndex + 1 : 1;
   const winRate =
     activeStats.matchesPlayed > 0
-      ? Math.round((activeStats.wins / activeStats.matchesPlayed) * 100)
+      ? Math.round((activeStats.wins / activeStats.matchesPlayed) * 1000) / 10
       : 0;
 
   // Compute Favorite Bunny (player beaten most) & Nemesis (player lost to most)
@@ -1486,7 +1486,7 @@ export default function ProfilesPage() {
     };
     const oppRankIndex = rankingList.findIndex((r) => r.id === opp.id);
     const oppRank = oppRankIndex !== -1 ? oppRankIndex + 1 : 2;
-    const oppWinRate = oppStats.matchesPlayed > 0 ? Math.round((oppStats.wins / oppStats.matchesPlayed) * 100) : 0;
+    const oppWinRate = oppStats.matchesPlayed > 0 ? Math.round((oppStats.wins / oppStats.matchesPlayed) * 1000) / 10 : 0;
 
     const h2hRecord = activeStats.h2h?.[opp.id] || {
       played: 0,
@@ -1702,7 +1702,7 @@ export default function ProfilesPage() {
                   </span>
                 )}
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#9EC9A8]/15 border border-[#9EC9A8]/30 text-[10px] font-black text-[#9EC9A8] shadow-xs">
-                  📈 {winRate}% WR
+                  📈 {winRate.toFixed(1)}% WR
                 </span>
               </div>
             </div>
@@ -2149,7 +2149,7 @@ export default function ProfilesPage() {
                   {/* Card 4: 📈 Win Rate */}
                   <div className="p-3.5 rounded-[22px] bg-[#16181F] border border-[#9EC9A8]/30 text-center">
                     <p className="text-[#9EC9A8] font-black text-2xl leading-tight font-mono">
-                      {winRate}%
+                      {winRate.toFixed(1)}%
                     </p>
                     <p className="text-[10px] text-[#9EC9A8] font-bold mt-0.5">📈 Win Rate</p>
                     <p className="text-[9px] text-[#9EC9A8]/70">
@@ -2284,8 +2284,8 @@ export default function ProfilesPage() {
                       </span>
                       <span className="text-xs font-mono font-black text-[#F5BA38]">
                         {activeStats.finalsPlayed > 0
-                          ? `${Math.round((activeStats.tournamentsWon / activeStats.finalsPlayed) * 100)}% WR`
-                          : "0%"}
+                          ? `${(Math.round((activeStats.tournamentsWon / activeStats.finalsPlayed) * 1000) / 10).toFixed(1)}% WR`
+                          : "0.0%"}
                       </span>
                     </div>
                     <div className="my-2">
@@ -2315,8 +2315,8 @@ export default function ProfilesPage() {
                       </span>
                       <span className="text-xs font-mono font-black text-[#FF5E48]">
                         {activeStats.clutchMatches > 0
-                          ? `${Math.round((activeStats.clutchWins / activeStats.clutchMatches) * 100)}% WR`
-                          : "0%"}
+                          ? `${(Math.round((activeStats.clutchWins / activeStats.clutchMatches) * 1000) / 10).toFixed(1)}% WR`
+                          : "0.0%"}
                       </span>
                     </div>
                     <div className="my-2">
@@ -2552,13 +2552,13 @@ export default function ProfilesPage() {
                   {/* Row: Career Win Rate */}
                   <div className="p-2.5 rounded-2xl bg-[#16181F] border border-white/5 flex items-center justify-between">
                     <span className="font-mono font-black text-[#F5BA38] w-16">
-                      {winRate}%
+                      {winRate.toFixed(1)}%
                     </span>
                     <span className="text-[10px] font-black uppercase text-white/40 tracking-wider">
                       Career Win Rate
                     </span>
                     <span className="font-mono font-black text-[#6C79E0] w-16 text-right">
-                      {compareOpponent.oppWinRate}%
+                      {compareOpponent.oppWinRate.toFixed(1)}%
                     </span>
                   </div>
 
@@ -2715,7 +2715,7 @@ export default function ProfilesPage() {
                         pointsFor: 0,
                         pointsAgainst: 0,
                       };
-                      const oppWr = rec.played > 0 ? Math.round((rec.won / rec.played) * 100) : 0;
+                      const oppWr = rec.played > 0 ? Math.round((rec.won / rec.played) * 1000) / 10 : 0;
                       const netMargin = rec.pointsFor - rec.pointsAgainst;
                       const isExpanded = selectedOpponentH2H === opp.id;
 
@@ -2787,7 +2787,7 @@ export default function ProfilesPage() {
                                         : "bg-[#FF5E48]/10 text-[#FF5E48] border border-[#FF5E48]/20"
                                     }`}
                                   >
-                                    {oppWr}% Win Rate
+                                    {oppWr.toFixed(1)}% Win Rate
                                   </span>
                                 </div>
                               ) : (
@@ -2803,12 +2803,12 @@ export default function ProfilesPage() {
                                 <div
                                   style={{ width: `${oppWr}%` }}
                                   className="bg-[#9EC9A8] h-full transition-all duration-500"
-                                  title={`${activeLore.name}: ${rec.won} wins (${oppWr}%)`}
+                                  title={`${activeLore.name}: ${rec.won} wins (${oppWr.toFixed(1)}%)`}
                                 />
                                 <div
                                   style={{ width: `${100 - oppWr}%` }}
                                   className="bg-[#FF5E48] h-full transition-all duration-500"
-                                  title={`${opp.name}: ${rec.lost} wins (${100 - oppWr}%)`}
+                                  title={`${opp.name}: ${rec.lost} wins (${(100 - oppWr).toFixed(1)}%)`}
                                 />
                               </div>
                             </div>
@@ -2947,7 +2947,7 @@ export default function ProfilesPage() {
                             pointsFor: 0,
                             pointsAgainst: 0,
                           };
-                          const oppWr = rec.played > 0 ? Math.round((rec.won / rec.played) * 100) : 0;
+                          const oppWr = rec.played > 0 ? Math.round((rec.won / rec.played) * 1000) / 10 : 0;
                           const netMargin = rec.pointsFor - rec.pointsAgainst;
                           const isExpanded = selectedOpponentH2H === opp.id;
 
@@ -2979,7 +2979,7 @@ export default function ProfilesPage() {
                                       <span className="font-black text-[#9EC9A8]">{rec.won}W</span>
                                       <span className="text-white/20 mx-0.5">-</span>
                                       <span className="font-black text-[#FF5E48]">{rec.lost}L</span>
-                                      <span className="text-[10px] text-white/40 block">{oppWr}%</span>
+                                      <span className="text-[10px] text-white/40 block">{oppWr.toFixed(1)}%</span>
                                     </div>
                                   ) : (
                                     <span className="text-white/30 font-medium">0 - 0</span>
@@ -3062,7 +3062,7 @@ export default function ProfilesPage() {
                                           Total Head-to-Head
                                         </span>
                                         <span className="font-black text-[#F3F4EE] font-mono">
-                                          {rec.played} Matches ({oppWr}% Win)
+                                          {rec.played} Matches ({oppWr.toFixed(1)}% Win)
                                         </span>
                                       </div>
                                       <div className="p-2 rounded-xl bg-[#16181F] border border-white/10 shadow-2xs">
